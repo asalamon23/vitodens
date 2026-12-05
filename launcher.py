@@ -7,7 +7,7 @@ import webbrowser
 if getattr(sys, 'frozen', False):
     os.chdir(os.path.dirname(sys.executable))
 
-from app import app, scheduler, execute_scheduled
+from app import app, scheduler, execute_scheduled, OAuthSafeRequestHandler
 
 
 def open_dashboard():
@@ -19,4 +19,5 @@ if __name__ == '__main__':
         print('VIESSMANN_CLIENT_ID is not set. Demo UI may load but boiler login cannot work.')
     scheduler.start(execute_scheduled)
     threading.Thread(target=open_dashboard, daemon=True).start()
-    app.run(host='127.0.0.1', port=5000, debug=False, use_reloader=False)
+    app.run(host='localhost', port=5000, debug=False, use_reloader=False,
+            request_handler=OAuthSafeRequestHandler)
