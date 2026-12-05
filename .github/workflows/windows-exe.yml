@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -22,6 +24,8 @@ jobs:
           pyinstaller --noconfirm --clean --onefile
           --name VitodensSmart
           --add-data "templates;templates"
+          --add-data "static;static"
+          --collect-all tzdata
           --hidden-import scheduler
           launcher.py
       - name: Upload EXE

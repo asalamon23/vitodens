@@ -3,15 +3,16 @@
 1. Create a **private** GitHub repository and upload the contents of this `vitodens-smart` folder to the repository root (including `.github/workflows/windows-exe.yml`). Do not upload your TCU label or credentials.
 2. Go to **Actions** > **Build Windows EXE** > **Run workflow**. Push to `main` also triggers the build.
 3. Wait for the green check. Open the workflow run and download the `VitodensSmart-Windows` artifact. Unzip it to obtain `VitodensSmart.exe`.
-4. On Windows, set `VIESSMANN_CLIENT_ID` in your environment to the public OAuth client ID from the Viessmann developer portal. Register `http://localhost:5000/callback` as your redirect URI if the portal permits it. Optionally set `FLASK_SECRET_KEY` to a long random string. Start the EXE; it will open `http://127.0.0.1:5000` in your browser. Keep the console window open for scheduling.
+4. On Windows, set `VIESSMANN_CLIENT_ID` in your environment to the public OAuth client ID from the Viessmann developer portal. Register `http://localhost:5000/callback` as your redirect URI if the portal permits it. Start the EXE; it will open `http://localhost:5000` in your browser. Keep the console window open for scheduling. The app persists its signing key in its SQLite database when `FLASK_SECRET_KEY` is unset.
 
-Example PowerShell for a single session:
+Example PowerShell:
 
 ```powershell
 $env:VIESSMANN_CLIENT_ID='YOUR_CLIENT_ID'
-$env:FLASK_SECRET_KEY='REPLACE_WITH_LONG_RANDOM_STRING'
 .\VitodensSmart.exe
 ```
+
+If you explicitly set `FLASK_SECRET_KEY`, reuse the same value across app launches. Changing it invalidates existing browser sessions and any OAuth sign-in currently in progress. OAuth attempts are stored server-side, bound to the browser session, expire after 10 minutes, and can only be used once.
 
 This packages the local web server, not a native desktop UI. The server must remain running for scheduled changes and boosts. Log in again after restarting; boost restoration can fail if the process stops. Do not expose port 5000 publicly. Validate API capabilities and safe temperatures with your actual boiler before relying on schedules. GitHub Actions builds are not a deployment or automatic update service.
 
@@ -25,11 +26,10 @@ This packages the local web server, not a native desktop UI. The server must rem
 
 ```powershell
 $env:VIESSMANN_CLIENT_ID = 'PASTE_CLIENT_ID_HERE'
-$env:FLASK_SECRET_KEY = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 .\VitodensSmart.exe
 ```
 
-6. When your browser opens `http://127.0.0.1:5000`, choose **Connect**. You will be redirected to the official Viessmann sign-in page and then back to the app.
+6. When your browser opens `http://localhost:5000`, choose **Connect**. You will be redirected to the official Viessmann sign-in page and then back to the app. If you changed `FLASK_SECRET_KEY`, set its final value before starting a new sign-in. A restart alone is safe when the same SQLite database and signing key are retained.
 7. Check whether your boiler exposes supported DHW and heating controls. Not every API client or device exposes every function; access limits or subscription requirements may apply.
 
 **Important:** This local prototype does not persist OAuth tokens across restarts; sign in again after restarting. The EXE must remain running for timed programs and boost restoration. Test the scheduler with safe settings while supervising it before relying on unattended temperature changes.

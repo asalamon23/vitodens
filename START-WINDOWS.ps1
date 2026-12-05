@@ -6,5 +6,4 @@ if (!(Test-Path '.\VitodensSmart.exe')) { Write-Host 'Place VitodensSmart.exe ne
 $client = Read-Host 'Paste your Viessmann OAuth Client ID (not your password)'
 if ([string]::IsNullOrWhiteSpace($client)) { Write-Host 'Client ID is required.'; Read-Host 'Press Enter'; exit 1 }
 $env:VIESSMANN_CLIENT_ID = $client.Trim()
-$env:FLASK_SECRET_KEY = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
 try { & '.\VitodensSmart.exe' } finally { Read-Host 'App stopped. Press Enter to close this window' }

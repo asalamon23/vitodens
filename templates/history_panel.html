@@ -1,0 +1,42 @@
+<div class="section" id="history">Gas consumption history</div>
+<div class="card wide" id="gasHistory" data-timezone="{{ timezone }}">
+  <p class="small">Only Viessmann's separate heating and domestic-hot-water gas-consumption features are stored. Samples are saved when a connected status refresh succeeds. History starts now; there is no backfill.</p>
+  <p class="small">The API returns period arrays without a date for each value. The chart preserves those values as indexed API slots; each line is a saved snapshot, and the date range filters snapshot capture times. It does not claim that a slot is a particular day or calculate missing consumption.</p>
+  <div class="row">
+    <label>From (<span class="historyTimezone"></span>)<input id="historyStart" type="date"></label>
+    <label>Through (<span class="historyTimezone"></span>)<input id="historyEnd" type="date"></label>
+  </div>
+  <div class="row">
+    <label>Viessmann period
+      <select id="historyPeriod">
+        <option value="day">Day</option>
+        <option value="week">Week</option>
+        <option value="month">Month</option>
+        <option value="year">Year</option>
+      </select>
+    </label>
+    <button class="primary" id="historyLoad">Show range</button>
+  </div>
+  <p id="historyStatus" class="small" role="status">Connect to Viessmann to begin collecting readings.</p>
+  <div class="history-charts">
+    <section class="history-chart">
+      <b>Heating gas</b>
+      <div id="heatingHistoryChart" class="history-chart-content"></div>
+    </section>
+    <section class="history-chart">
+      <b>Hot-water gas</b>
+      <div id="dhwHistoryChart" class="history-chart-content"></div>
+    </section>
+  </div>
+</div>
+<style>
+.history-chart{margin-top:12px;padding:14px;border:1px solid #3c4450;border-radius:14px;background:#222832;min-width:0}
+.history-chart-content{margin-top:10px}.history-chart-content canvas{display:block;width:100%;height:230px}
+.history-legend{display:flex;flex-wrap:wrap;gap:7px 12px;margin-top:8px;color:#b9c0ca;font-size:11px}
+.history-legend span{display:inline-flex;align-items:center;gap:5px}.history-legend i{width:12px;height:3px;display:inline-block;border-radius:2px}
+.history-empty{color:#aab1be;font-size:13px;padding:12px 0}
+.history-charts{display:grid;grid-template-columns:1fr;gap:8px}
+.history-chart-content p{font-size:11px;color:#929aa7;margin:4px 0}
+.history-chart-content select{font-size:13px}
+select{background:#121820;border:1px solid #515b68;color:white;border-radius:10px;padding:12px;margin:12px 0;font:inherit}
+</style>

@@ -5,17 +5,35 @@ import time
 import secrets
 import hashlib
 import base64
-from datetime import datetime
-from urllib.parse import urlencode
+import sqlite3
+from datetime import datetime, timedelta
+from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import requests
 from flask import Flask, render_template, request, redirect, session, jsonify
+from werkzeug.serving import WSGIRequestHandler
 import scheduler
 
 TEMPLATE_ROOT = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__))), 'templates')
 app = Flask(__name__, template_folder=TEMPLATE_ROOT)
-app.secret_key = os.environ.get('FLASK_SECRET_KEY') or secrets.token_hex(32)
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
+app.secret_key = os.environ.get('FLASK_SECRET_KEY') or scheduler.session_secret()
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+                  PERMANENT_SESSION_LIFETIME=timedelta(days=400))
+
+
+class OAuthSafeRequestHandler(WSGIRequestHandler):
+    def log_request(self, code='-', size='-'):
+        if self.path.partition('?')[0] == '/callback' and '?' in self.path:
+            original_requestline = self.requestline
+            self.requestline = f'{self.command} /callback [OAuth query redacted] {self.request_version}'
+            try:
+                super().log_request(code, size)
+            finally:
+                self.requestline = original_requestline
+            return
+        super().log_request(code, size)
+
+
 CLIENT_ID = os.environ.get('VIESSMANN_CLIENT_ID', '').strip()
 BASE = 'https://api.viessmann-climatesolutions.com'
 AUTH = 'https://iam.viessmann-climatesolutions.com/idp/v3'
@@ -34,7 +52,18 @@ def challenge(value):
 def uid():
     if 'uid' not in session:
         session['uid'] = secrets.token_urlsafe(20)
+    session.permanent = True
     return session['uid']
+
+
+def canonical_local_oauth_origin():
+    callback = urlsplit(REDIRECT)
+    if callback.scheme != 'http' or callback.hostname not in ('localhost', '127.0.0.1'):
+        return None
+    if request.scheme == callback.scheme and request.host.casefold() == callback.netloc.casefold():
+        return None
+    query = request.query_string.decode('ascii')
+    return redirect(urlunsplit((callback.scheme, callback.netloc, request.path, query, '')))
 
 
 def token_for(owner):
@@ -158,17 +187,27 @@ def execute_scheduled(owner, feature, cmd, params):
 
 @app.route('/')
 def index():
-    return render_template('index.html', configured=bool(CLIENT_ID))
+    canonical = canonical_local_oauth_origin()
+    if canonical:
+        return canonical
+    return render_template('index.html', configured=bool(CLIENT_ID), timezone=scheduler.TZ.key)
 
 
 @app.route('/login')
 def login():
+    canonical = canonical_local_oauth_origin()
+    if canonical:
+        return canonical
     if not CLIENT_ID:
         return 'Set VIESSMANN_CLIENT_ID before connecting.', 400
     v = verifier()
-    state = secrets.token_urlsafe(24)
-    session['pkce'] = v
-    session['oauth_state'] = state
+    state = secrets.token_urlsafe(32)
+    owner = uid()
+    try:
+        scheduler.save_oauth_transaction(state, owner, v)
+    except sqlite3.Error:
+        app.logger.exception('Could not persist OAuth sign-in transaction')
+        return 'OAuth sign-in could not be started. Check the local app database and try again.', 500
     params = {'client_id': CLIENT_ID, 'redirect_uri': REDIRECT,
               'response_type': 'code', 'scope': 'IoT User offline_access',
               'code_challenge': challenge(v), 'code_challenge_method': 'S256',
@@ -178,14 +217,31 @@ def login():
 
 @app.route('/callback')
 def callback():
+    canonical = canonical_local_oauth_origin()
+    if canonical:
+        return canonical
     received = request.args.get('state')
-    expected = session.pop('oauth_state', None)
-    if not received or not expected or not secrets.compare_digest(received, expected):
-        app.logger.warning('OAuth state validation failed (missing cookie or different hostname/session)')
-        return 'Invalid OAuth state. Start from http://localhost:5000 and click Connect again.', 400
+    if not received:
+        app.logger.warning('OAuth callback rejected: missing state parameter')
+        return 'Invalid OAuth state. Start a new sign-in from the configured redirect origin.', 400
+    try:
+        v, result = scheduler.consume_oauth_transaction(received, uid())
+    except sqlite3.Error:
+        app.logger.exception('Could not read OAuth sign-in transaction')
+        return 'OAuth sign-in could not be completed. Check the local app database and try again.', 500
+    if result != 'ok':
+        app.logger.warning('OAuth callback rejected: transaction %s', result)
+        if result == 'expired':
+            return 'This sign-in attempt expired. Start a new sign-in and complete it within 10 minutes.', 400
+        if result == 'browser_mismatch':
+            return 'Invalid OAuth state. Return to the browser session that started this sign-in.', 400
+        return 'Invalid OAuth state. Start a new sign-in from the configured redirect origin.', 400
+    if request.args.get('error'):
+        app.logger.info('OAuth authorization was not completed by the provider')
+        return 'Viessmann sign-in was not completed. Start a new sign-in to try again.', 400
     code = request.args.get('code')
-    v = session.pop('pkce', None)
     if not code or not v:
+        app.logger.warning('OAuth callback rejected: authorization code or PKCE verifier is missing')
         return 'Missing authorization code or PKCE verifier', 400
     r = requests.post(AUTH + '/token', data={
         'grant_type': 'authorization_code', 'client_id': CLIENT_ID,
@@ -209,9 +265,40 @@ def status():
     if uid() not in TOKENS:
         return jsonify({'connected': False})
     try:
-        return jsonify({'connected': True, 'features': get_features(), 'updated': int(time.time())})
+        features = get_features()
+        consumption_support = scheduler.consumption_feature_support(features)
+        history_error = None
+        try:
+            scheduler.save_consumption_samples(uid(), features)
+        except (sqlite3.Error, TypeError, ValueError):
+            app.logger.exception('Could not persist gas-consumption history')
+            history_error = 'Live readings are available, but saving historical gas readings failed.'
+        return jsonify({'connected': True, 'features': features,
+                        'consumption_support': consumption_support,
+                        'updated': int(time.time()),
+                        'history_error': history_error})
     except Exception as e:
         return jsonify({'connected': False, 'error': str(e)}), 502
+
+
+@app.route('/api/history')
+def history():
+    if uid() not in TOKENS:
+        return jsonify({'error': 'Not connected'}), 401
+    start, end = request.args.get('start'), request.args.get('end')
+    if not start or not end:
+        return jsonify({'error': 'Start and end dates are required'}), 400
+    try:
+        start_utc, end_utc = scheduler.history_range(start, end)
+    except ValueError:
+        return jsonify({'error': 'Invalid date range; use YYYY-MM-DD and ensure start is not after end'}), 400
+    try:
+        samples = scheduler.consumption_history(uid(), start_utc, end_utc)
+    except sqlite3.Error:
+        app.logger.exception('Could not read gas-consumption history')
+        return jsonify({'error': 'Historical gas readings could not be loaded'}), 500
+    return jsonify({'samples': samples, 'support': scheduler.consumption_support(uid()),
+                    'timezone': scheduler.TZ.key})
 
 
 @app.route('/api/command', methods=['POST'])
@@ -317,4 +404,5 @@ def boost_route():
 
 if __name__ == '__main__':
     scheduler.start(execute_scheduled)
-    app.run(host='127.0.0.1', port=5000, debug=False, use_reloader=False)
+    app.run(host='localhost', port=5000, debug=False, use_reloader=False,
+            request_handler=OAuthSafeRequestHandler)
